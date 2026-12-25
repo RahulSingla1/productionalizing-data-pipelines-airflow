@@ -1,0 +1,55 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vms
+      POSTGRES_DB: vms
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: pg_isready -U vms
+      interval: 5s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgres://vms:${POSTGRES_PASSWORD}@db/vms
+      APP_URL: https://${DOMAIN:?Set DOMAIN in .env}
+      TRUST_PROXY: 1
+      ORG_TIMEZONE: ${ORG_TIMEZONE:-Asia/Kolkata}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+    volumes: [files:/data]
+    # Only this machine can reach the port. The public comes in through HTTPS.
+    ports: ["127.0.0.1:8080:8080"]
+
+  # Gets and renews the SSL certificate by itself. Leave this profile off if the server already runs nginx or Apache.
+  https:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    depends_on: [app]
+    command: caddy reverse-proxy --from ${DOMAIN} --to app:8080
+    ports: ["80:80", "443:443"]
+    volumes: [caddy:/data]
+
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgres://vms:${POSTGRES_PASSWORD}@db/vms
+      FILES_DIR: /data
+      BACKUP_DIR: /backups
+      KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes: ["files:/data:ro", "./backups:/backups", "./scripts:/scripts:ro"]
+    entrypoint: ["sh", "-c", "while true; do sh /scripts/backup.sh || echo 'BACKUP FAILED'; sleep 86400; done"]
+
+volumes: { db: {}, files: {}, caddy: {} }
